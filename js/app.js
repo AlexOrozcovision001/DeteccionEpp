@@ -1,4 +1,6 @@
-import { initImageBank } from './image-bank.js?v=19';
+import { initImageBank } from './image-bank.js?v=20.2';
+import { SelectorEngine, configureRuntime } from './selector-engine.js';
+import { ImagePreprocessor, FrameSnapshot } from './detection-core.js';
 await window.__ORT_READY__;
 
 const $ = id => document.getElementById(id);
@@ -13,9 +15,9 @@ const DEVICE = {
   cores: Number(navigator.hardwareConcurrency || 0)
 };
 
-const APP_VERSION = '19.0.0';
+const APP_VERSION = '20.2.0';
 const ORT_VERSION = '1.27.0';
-const DEFAULT_MODEL_KEY = 'yolo11s_dataset17';
+const DEFAULT_MODEL_KEY = 'selector_epp';
 const VALIDATED_INPUT_SIZE = 640;
 const MAX_NMS_CANDIDATES = 1200;
 const MAX_DETECTIONS = 300;
@@ -184,21 +186,12 @@ const ADMIN_IDLE_MS = 5 * 60 * 1000;
 const CONFIG_KEY = 'eppFactoryConfigV1';
 const ADMIN_KEY = 'eppAdminCredentialV1';
 const BENCHMARK_RECOVERY_KEY = 'eppBenchmarkRecoveryV1';
-let inferenceWorkspace = {
-  size: 0,
-  canvas: null,
-  ctx: null,
-  input: null,
-  tensor: null
-};
-
-// Esta estación usa exclusivamente el ONNX recuperado de YOLO11s Dataset 17.
+let imagePreprocessor = null;
+const frameSnapshot = new FrameSnapshot();
 const MODEL_CATALOG = {
-  yolo11s_dataset17: {
-    label: 'YOLO11s · Dataset 17',
-    inputSize: VALIDATED_INPUT_SIZE,
-    model: 'models/yolo11s_dataset17/model_640.onnx?v=59d50c776166',
-    metadata: 'models/yolo11s_dataset17/metadata.json'
+  selector_epp: {
+    label: 'Motor automático EPP', inputSize: VALIDATED_INPUT_SIZE,
+    model: 'models/selector_epp/metadata.json', metadata: 'models/selector_epp/metadata.json'
   }
 };
 
@@ -225,7 +218,7 @@ const personEvidence = new Map();
 
 const state = {
   confidence: 0.35,
-  iou: 0.45,
+  iou: 0.35,
   skip: 1,
   inputSize: VALIDATED_INPUT_SIZE,
   performanceMode: 'manual',
@@ -267,9 +260,7 @@ const colors = [
   '#bcaaa4'  // Regular Shoes
 ];
 
-ort.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
-ort.env.wasm.numThreads = 1;
-ort.env.wasm.proxy = false;
+configureRuntime(ort);
 
 
 function pushPerfSample(list, value) {
@@ -883,253 +874,52 @@ async function fetchModelWithProgress(url, onProgress) {
   return merged;
 }
 
-async function createSession(
-  model,
-  inputSize = state.inputSize || metadata?.inputSize || VALIDATED_INPUT_SIZE,
-  modelKey = currentModelKey
-) {
-  const modelDescription = `${modelLabel(modelKey)} · ${inputSize}×${inputSize}`;
-
-  if (
-    session &&
-    loadedModelKey === modelKey &&
-    loadedModelSize === inputSize
-  ) {
-    setStatus(`${modelDescription} ya está activo.`);
-    return true;
+async function createSession(_model, inputSize = VALIDATED_INPUT_SIZE, modelKey = DEFAULT_MODEL_KEY) {
+  if (session?.ready && loadedModelKey === modelKey && loadedModelSize === inputSize) {
+    setStatus('Motor automático EPP ya cargado.'); return true;
   }
-
-  if (modelLoadInProgress) {
-    setStatus('Espere: ya se está cargando un modelo.');
-    return false;
-  }
-
-  modelLoadInProgress = true;
-  profileSwitching = true;
-
-  const modelLoadStartedAt = performance.now();
-  performanceDiagnostics.modelLoad = { downloadMs: 0, initMs: 0, warmupMs: 0, totalMs: 0 };
-  let modelBytes = null;
-  let newSession = null;
-
+  if (modelLoadInProgress) { setStatus('Espere: se está cargando el motor.'); return false; }
+  modelLoadInProgress = true; profileSwitching = true;
+  let next = null;
   try {
-    setStatus(`Preparando ${modelDescription}...`);
-
-    if (typeof model === 'string') {
-      const downloadStartedAt = performance.now();
-      modelBytes = await fetchModelWithProgress(
-        model,
-        (progress, received, total) => {
-          const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
-          const receivedMB = (received / 1024 / 1024).toFixed(1);
-          const totalMB = total ? (total / 1024 / 1024).toFixed(1) : '?';
-          setStatus(
-            `Descargando ${modelDescription}: <b>${percent}%</b> · ` +
-            `${receivedMB} / ${totalMB} MB`
-          );
-        }
-      );
-      performanceDiagnostics.modelLoad.downloadMs = performance.now() - downloadStartedAt;
-} else if (model instanceof Uint8Array) {
-  modelBytes = model;
-
-} else if (model instanceof ArrayBuffer) {
-  modelBytes = new Uint8Array(model);
-
-} else if (ArrayBuffer.isView(model)) {
-  modelBytes = new Uint8Array(
-    model.buffer,
-    model.byteOffset,
-    model.byteLength
-  );
-
-} else if (model?.buffer instanceof ArrayBuffer) {
-  modelBytes = new Uint8Array(model.buffer);
-
-} else {
-  console.error(
-    'MODELO RECIBIDO:',
-    model,
-    'TIPO:',
-    Object.prototype.toString.call(model),
-    'CONSTRUCTOR:',
-    model?.constructor?.name
-  );
-
-  throw new Error(
-    `Formato de modelo no válido (${model?.constructor?.name || typeof model})`
-  );
-}
-
-    if (session) {
-      setStatus(`Liberando modelo anterior antes de cargar ${modelDescription}...`);
-      try {
-        if (typeof session.release === 'function') {
-          await session.release();
-        }
-      } catch (e) {
-        console.warn('No se pudo liberar la sesión anterior:', e);
-      }
-
-      session = null;
-      loadedModelKey = null;
-      loadedModelSize = null;
-
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }
-
-    let provider = preferredExecutionProvider();
-
-    if (provider === 'webgpu' && navigator.gpu?.requestAdapter) {
-      const adapter = await navigator.gpu
-        .requestAdapter({ powerPreference: 'high-performance' })
-        .catch(() => null);
-      if (!adapter) provider = 'wasm';
-    }
-
-    setStatus(`Inicializando ${modelDescription} con ${provider.toUpperCase()}...`);
-    const initStartedAt = performance.now();
-
-    try {
-      newSession = await ort.InferenceSession.create(
-        modelBytes,
-        {
-          executionProviders: [provider],
-          graphOptimizationLevel: DEVICE.isIOS ? 'basic' : 'all'
-        }
-      );
-    } catch (providerError) {
-      if (provider === 'webgpu') {
-        console.warn('WebGPU no disponible/estable; se usa WASM:', providerError);
-        provider = 'wasm';
-        setStatus(`WebGPU no disponible. Inicializando ${modelDescription} con WASM...`);
-        newSession = await ort.InferenceSession.create(
-          modelBytes,
-          {
-            executionProviders: ['wasm'],
-            graphOptimizationLevel: DEVICE.isMobile ? 'basic' : 'all'
-          }
-        );
-      } else {
-        throw providerError;
-      }
-    }
-
-    performanceDiagnostics.modelLoad.initMs = performance.now() - initStartedAt;
-
-    // Si WebGPU falla en Android, aplicamos inmediatamente el perfil WASM conservador.
-    if (DEVICE.isAndroid && provider === 'wasm') {
-      state.performanceMode = 'manual';
-      state.inferenceMinIntervalMs = Math.max(state.inferenceMinIntervalMs, 700);
-      if ($('performanceMode')) $('performanceMode').value = 'manual';
-      if ($('frameSkip')) $('frameSkip').value = '700';
-    }
-    if (DEVICE.isIOS && provider === 'wasm') {
-      state.performanceMode = 'manual';
-      state.inferenceMinIntervalMs = Math.max(state.inferenceMinIntervalMs, 1500);
-      if ($('performanceMode')) $('performanceMode').value = 'manual';
-      if ($('frameSkip')) $('frameSkip').value = '1500';
-    }
-
-    // Ya no necesitamos conservar los bytes descargados después de crear la sesión.
-    // Es especialmente importante en móviles para reducir el pico de memoria.
-    modelBytes = null;
-    await new Promise(resolve => setTimeout(resolve, 0));
-
-    if (!DEVICE.isIOS) {
-      const warmupStartedAt = performance.now();
-      const zero = new Float32Array(3 * inputSize * inputSize);
-      const inputName = newSession.inputNames[0];
-
-      setStatus(`Calentando ${modelDescription}...`);
-
-      const warmInput = new ort.Tensor(
-        'float32', zero, [1, 3, inputSize, inputSize]
-      );
-      const warmOutputs = await newSession.run({ [inputName]: warmInput });
-      for (const value of Object.values(warmOutputs)) {
-        try { value.dispose?.(); } catch (_) {}
-      }
-      try { warmInput.dispose?.(); } catch (_) {}
-      performanceDiagnostics.modelLoad.warmupMs = performance.now() - warmupStartedAt;
-    }
-
-    performanceDiagnostics.modelLoad.totalMs = performance.now() - modelLoadStartedAt;
-
-    session = newSession;
-    newSession = null;
-
-    loadedModelKey = modelKey;
-    loadedModelSize = inputSize;
-    state.inputSize = inputSize;
-    currentProfile = inputSize;
-    currentModelKey = modelKey;
-
-    $('provider').textContent = provider.toUpperCase();
-    $('engineBadge').textContent = `Motor: ${provider.toUpperCase()}`;
+    if (!metadata?.models?.length) throw Error('No se encontró la configuración del motor.');
+    if (session) { await session.release(); session = null; }
+    next = new SelectorEngine({ort, models: metadata.models, onStatus: setStatus, provider: DEVICE.isIOS ? 'wasm' : 'auto'});
+    await next.init();
+    session = next; next = null;
+    const info = session.describe();
+    performanceDiagnostics.modelLoad = {
+      downloadMs: info.loadStats.reduce((n,m)=>n+m.downloadMs,0),
+      initMs: info.loadStats.reduce((n,m)=>n+m.initMs,0),
+      warmupMs: info.warmupMs, totalMs: info.loadMs
+    };
+    loadedModelKey = modelKey; loadedModelSize = inputSize;
+    currentModelKey = modelKey; currentProfile = inputSize; state.inputSize = inputSize;
+    $('provider').textContent = info.provider.toUpperCase();
+    $('engineBadge').textContent = `Motor: ${info.provider.toUpperCase()} · automático`;
     $('engineBadge').className = 'badge pass';
     $('inputSize').textContent = `${inputSize}×${inputSize}`;
     $('activeModel').textContent = modelLabel(modelKey);
     $('resolutionSelect').value = String(inputSize);
     $('trackerStatus').textContent = 'ACTIVO';
-
-    latencyHistory = [];
-    inferenceTimestamps = [];
-    currentIps = 0;
+    latencyHistory = []; inferenceTimestamps = []; currentIps = 0;
     $('ips').textContent = '0.0 IPS';
-
-    if (!running) {
-      resetTracking(`modelo ${modelDescription}`);
-    } else {
-      // Los modelos del catálogo comparten las mismas clases; se conservan
-      // Persona ID y EPP enclavados al cambiar resolución/modelo en vivo.
-      if ($('trackerStatus')) {
-        $('trackerStatus').textContent = 'ACTIVO · memoria conservada';
-      }
+    if (!running) resetTracking('motor automático cargado');
+    if (DEVICE.isMobile && info.provider === 'wasm') {
+      state.inferenceMinIntervalMs = Math.max(state.inferenceMinIntervalMs, DEVICE.isIOS ? 1500 : 700);
+      if ($('frameSkip')) $('frameSkip').value = String(state.inferenceMinIntervalMs);
     }
-
-    setStatus(`${modelDescription} activo con ${provider.toUpperCase()}.`);
+    setStatus(`Motor automático EPP listo con ${info.provider.toUpperCase()}.`);
     return true;
-
-  } catch (error) {
-    if (newSession) {
-      try {
-        if (typeof newSession.release === 'function') {
-          await newSession.release();
-        }
-      } catch (_) {}
-    }
-
-    session = null;
-    loadedModelKey = null;
-    loadedModelSize = null;
-
-    $('engineBadge').textContent = 'Motor: sin iniciar';
-    $('provider').textContent = '—';
-
-    throw new Error(
-      `No se pudo inicializar el modelo: ${error?.message || error}`
-    );
-
-  } finally {
-    modelBytes = null;
-    modelLoadInProgress = false;
-    profileSwitching = false;
-  }
+  } catch(error) {
+    if (next) await next.release();
+    session = null; loadedModelKey = null; loadedModelSize = null;
+    $('engineBadge').textContent = 'Motor: sin iniciar'; $('provider').textContent = '—';
+    throw error;
+  } finally { modelLoadInProgress = false; profileSwitching = false; }
 }
 
-async function warmup() {
-  if (!session) return;
-  const size = state.inputSize || metadata?.inputSize || VALIDATED_INPUT_SIZE;
-  const zero = new Float32Array(3 * size * size);
-  const inputName = session.inputNames[0];
-  const inputTensor = new ort.Tensor('float32', zero, [1, 3, size, size]);
-  const outputs = await session.run({ [inputName]: inputTensor });
-  for (const value of Object.values(outputs)) {
-    try { value.dispose?.(); } catch (_) {}
-  }
-  try { inputTensor.dispose?.(); } catch (_) {}
-}
+async function warmup() { if (session) await session.warmup(); }
 
 async function loadProfile(size, { fallback = false, reason = 'manual', modelKey = selectedModelKey() } = {}) {
   if (modelLoadInProgress) return false;
@@ -1189,10 +979,12 @@ initImageBank({
       model: modelLabel(), inputSize: state.inputSize,
       confidence: state.confidence, iou: state.iou,
       classes: [...metadata.classes], roi: null,
-      temporalTracking: false
+      temporalTracking: false,
+      appVersion: APP_VERSION, engine: session.describe()
     };
   },
-  detect: image => infer(image)
+  detect: image => infer(image),
+  details: () => session?.lastRun ? structuredClone(session.lastRun) : null
 });
 
 function markInferenceComplete() {
@@ -1415,6 +1207,7 @@ function openVideo(file) {
 async function openImage(file) {
   stopSource(false);
   resetTracking('nueva imagen');
+  while (inferenceBusy || session?.busy) await new Promise(resolve => setTimeout(resolve, 20));
   imageBitmap = await createImageBitmap(file);
   sourceType = 'image';
   showImageLayer();
@@ -1524,120 +1317,30 @@ function drawRoi(width, height) {
   roiCtx.fillText(text, r.x + 12, ty);
   roiCtx.restore();
 }
-function getInferenceWorkspace(size) {
-  if (
-    inferenceWorkspace.size !== size ||
-    !inferenceWorkspace.canvas ||
-    !inferenceWorkspace.ctx ||
-    !inferenceWorkspace.input ||
-    !inferenceWorkspace.tensor
-  ) {
-    const workCanvas = (!DEVICE.isIOS && typeof OffscreenCanvas !== 'undefined')
-      ? new OffscreenCanvas(size, size)
-      : Object.assign(document.createElement('canvas'), { width: size, height: size });
-    const workCtx = workCanvas.getContext('2d', {
-      willReadFrequently: true,
-      alpha: false,
-      desynchronized: true
-    });
-
-    workCtx.imageSmoothingEnabled = true;
-    workCtx.imageSmoothingQuality = 'low';
-
-    const input = new Float32Array(3 * size * size);
-
-    inferenceWorkspace = {
-      size,
-      canvas: workCanvas,
-      ctx: workCtx,
-      input,
-      tensor: new ort.Tensor('float32', input, [1, 3, size, size])
-    };
-  }
-
-  return inferenceWorkspace;
-}
-
 async function infer(image = null) {
-  const totalStart = performance.now();
-  const [sourceWidth, sourceHeight] = image ? [image.width, image.height] : sourceDimensions();
-  if (!sourceWidth || !sourceHeight) return [];
-
-  if (!image) ensureCanvasSize(sourceWidth, sourceHeight);
-
-  const crop = roiPixels(sourceWidth, sourceHeight, image ? null : state.roi);
-  const size = state.inputSize || metadata.inputSize || VALIDATED_INPUT_SIZE;
-  const workspace = getInferenceWorkspace(size);
-  const offCtx = workspace.ctx;
-  const input = workspace.input;
-  const inputTensor = workspace.tensor;
-  const preprocessStartedAt = performance.now();
-
-  offCtx.fillStyle = '#000';
-  offCtx.fillRect(0, 0, size, size);
-
-  const scale = Math.min(size / crop.width, size / crop.height);
-  const resizedWidth = crop.width * scale;
-  const resizedHeight = crop.height * scale;
-  const padX = (size - resizedWidth) / 2;
-  const padY = (size - resizedHeight) / 2;
-
-  offCtx.drawImage(
-    image || sourceObject(),
-    crop.x, crop.y, crop.width, crop.height,
-    padX, padY, resizedWidth, resizedHeight
-  );
-
-  const rgba = offCtx.getImageData(0, 0, size, size).data;
-  const plane = size * size;
-
-  // Reutiliza el mismo Float32Array para evitar asignaciones/GC en cada inferencia.
-  for (let i = 0, p = 0; i < plane; i++, p += 4) {
-    input[i] = rgba[p] * (1 / 255);
-    input[plane + i] = rgba[p + 1] * (1 / 255);
-    input[2 * plane + i] = rgba[p + 2] * (1 / 255);
-  }
-
-  lastPreprocessMs = performance.now() - preprocessStartedAt;
-  pushPerfSample(performanceDiagnostics.preprocess, lastPreprocessMs);
-
-  const inferenceStart = performance.now();
-  const inputName = session.inputNames[0];
-  const output = await session.run({
-    [inputName]: inputTensor
-  });
-
-  lastLatencyMs = performance.now() - inferenceStart;
-  pushPerfSample(performanceDiagnostics.latency, lastLatencyMs);
+  const started = performance.now();
+  if (!session?.ready) throw Error('El motor no está cargado.');
+  if (session.busy) throw Error('Espere a que termine la inferencia en curso.');
+  const [width,height] = image ? [image.width,image.height] : sourceDimensions();
+  if (!width || !height) return [];
+  if (!image) ensureCanvasSize(width,height);
+  imagePreprocessor ??= new ImagePreprocessor(ort, VALIDATED_INPUT_SIZE);
+  const crop = roiPixels(width,height,image ? null : state.roi);
+  const source = image || frameSnapshot.capture(sourceObject(),width,height);
+  const prepareForModel = spec => imagePreprocessor.prepare(source,width,height,{crop,...spec.preprocessing});
+  const prepared = prepareForModel(metadata.models[0]);
+  const result = await session.infer(prepared,{confidence:state.confidence,iou:state.iou,prepareForModel});
+  session.lastRun.sourceFrameFrozen = true;
+  session.lastRun.frameSnapshotSequence = image ? null : frameSnapshot.sequence;
+  lastPreprocessMs = result.performance.preprocessMs;
+  lastLatencyMs = result.performance.inferenceMs;
+  lastPostprocessMs = result.performance.postprocessMs;
+  lastPipelineMs = performance.now()-started;
+  for (const [key,value] of [['preprocess',lastPreprocessMs],['latency',lastLatencyMs],['postprocess',lastPostprocessMs],['pipeline',lastPipelineMs]]) pushPerfSample(performanceDiagnostics[key],value);
   $('latency').textContent = `${lastLatencyMs.toFixed(1)} ms`;
+  if ($('pipelineLatency')) $('pipelineLatency').textContent = `${lastPipelineMs.toFixed(1)} ms`;
   recordLatencyForAutoTune(lastLatencyMs);
-
-  const tensor = output[session.outputNames[0]];
-  const postprocessStartedAt = performance.now();
-  const decoded = decode(
-    tensor,
-    scale,
-    padX,
-    padY,
-    crop,
-    sourceWidth,
-    sourceHeight
-  );
-
-  // Libera la salida de ORT después de decodificarla para evitar acumulación
-  // de memoria entre inferencias largas.
-  try { tensor.dispose?.(); } catch (_) {}
-
-  lastPostprocessMs = performance.now() - postprocessStartedAt;
-  pushPerfSample(performanceDiagnostics.postprocess, lastPostprocessMs);
-
-  lastPipelineMs = performance.now() - totalStart;
-  pushPerfSample(performanceDiagnostics.pipeline, lastPipelineMs);
-  if ($('pipelineLatency')) {
-    $('pipelineLatency').textContent = `${lastPipelineMs.toFixed(1)} ms`;
-  }
-
-  return decoded;
+  return result.boxes;
 }
 
 function decode(tensor, scale, padX, padY, crop, sourceWidth, sourceHeight) {
@@ -3613,7 +3316,8 @@ function reportMeta() {
     generatedAt: new Date().toISOString(),
     model: modelLabel(currentModelKey),
     modelKey: currentModelKey,
-    dataset: '17_PPE_ECUADOR_BALANCED_V1',
+    dataset: 'Pesos propios Dataset 17 y BuildVision v0.3',
+    engine: session?.describe?.() || null,
     appVersion: APP_VERSION,
     onnxRuntimeVersion: ORT_VERSION,
     requiredEpp: metadata ? [...state.required].map(id => metadata.classes[id]) : [],
@@ -4243,7 +3947,7 @@ window.addEventListener('beforeunload', () => {
   saveFactoryConfig();
   if (session && typeof session.release === 'function') {
     try {
-      session.release();
+      session.release().finally(() => { imagePreprocessor?.release(); frameSnapshot.release(); });
     } catch (_) {}
   }
 });

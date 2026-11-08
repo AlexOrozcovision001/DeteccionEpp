@@ -1,0 +1,5 @@
+ONNX_Runtime_LICENSE.txt: https://raw.githubusercontent.com/microsoft/onnxruntime/v1.27.0/LICENSE
+ONNX_Runtime_ThirdPartyNotices.txt: https://raw.githubusercontent.com/microsoft/onnxruntime/v1.27.0/ThirdPartyNotices.txt
+AGPL-3.0.txt: https://raw.githubusercontent.com/ultralytics/ultralytics/main/LICENSE
+BuildVision_ficha_original.md: https://huggingface.co/constructelligence/construction-site-safety-hazards/raw/main/README.md
+Los pesos y componentes mantienen sus licencias de origen. Se incluye el código fuente de la aplicación local.

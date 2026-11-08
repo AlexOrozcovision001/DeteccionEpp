@@ -4,39 +4,11 @@ import { writeFile, readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { crc32, makeZip, resultsCsv, initImageBank } from '../js/image-bank.js';
 
-test('inferencia de banco usa imagen completa, letterbox y decodificación a píxeles originales', async () => {
-  const source = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
-  const infer = source.slice(source.indexOf('async function infer('), source.indexOf('function decode('));
-  const decode = source.slice(source.indexOf('function decode('), source.indexOf('function boxCenter('));
-  const roi = source.slice(source.indexOf('function roiPixels('), source.indexOf('function drawRoi('));
-  const image = { width: 1280, height: 640 };
-  let drawn, disposed = false;
-  const workspace = {
-    input: new Float32Array(3 * 640 * 640), tensor: {},
-    ctx: { fillRect() {}, drawImage(...args) { drawn = args; },
-      getImageData: () => ({ data: new Uint8ClampedArray(640 * 640 * 4) }) }
-  };
-  const context = vm.createContext({
-    performance, image,
-    state: { inputSize: 640, confidence: .35, iou: .45, roi: { x1: .4, y1: .4, x2: .6, y2: .6 } },
-    metadata: { classes: ['Person'] }, VALIDATED_INPUT_SIZE: 640,
-    MAX_NMS_CANDIDATES: 1200, MAX_DETECTIONS: 300,
-    sourceDimensions() { throw Error('No usar cámara'); },
-    ensureCanvasSize() { throw Error('No modificar visor'); },
-    sourceObject() { throw Error('No usar cámara'); },
-    getInferenceWorkspace: () => workspace,
-    pushPerfSample() {}, recordLatencyForAutoTune() {},
-    performanceDiagnostics: { preprocess: [], latency: [], postprocess: [], pipeline: [] },
-    $: () => ({}),
-    session: { inputNames: ['images'], outputNames: ['output0'], run: async () => ({ output0: {
-      dims: [1, 1, 6], data: [50, 180, 150, 230, .9, 0], dispose() { disposed = true; }
-    } }) }
-  });
-  vm.runInContext(infer + decode + roi, context);
-  const boxes = await vm.runInContext('infer(image)', context);
-  assert.deepEqual(drawn, [image, 0, 0, 1280, 640, 0, 160, 640, 320]);
-  assert.deepEqual(Array.from(boxes[0]), [100, 40, 300, 140, .9, 0]);
-  assert.equal(disposed, true);
+test('CSV conserva la procedencia del modelo y la huella de cada detección', () => {
+  const csv = resultsCsv([{file:'a.jpg',status:'detectada',detections:[{classId:1,className:'Hardhat',confidence:.9,box:[1,2,3,4],sourceModel:'buildvision_v03',modelSha256:'b'.repeat(64)}]}]);
+  assert.ok(csv.includes('modelo_origen'));
+  assert.ok(csv.includes('buildvision_v03'));
+  assert.ok(csv.includes('b'.repeat(64)));
 });
 
 test('ZIP UTF-8, CRC y contenidos verificables con un lector independiente', async () => {

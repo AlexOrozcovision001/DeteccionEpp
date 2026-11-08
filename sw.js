@@ -1,13 +1,14 @@
-const CACHE_NAME = 'epp-guard-shell-v19';
+const CACHE_NAME = 'epp-guard-selector-shell-v20.2';
 const APP_SHELL = [
   './',
   './index.html',
-  './css/styles.css?v=18',
-  './js/app.js?v=19',
-  './js/image-bank.js?v=19',
+  './css/styles.css?v=20.2',
+  './js/app.js?v=20.2',
+  './js/image-bank.js?v=20.2',
   './manifest.webmanifest',
-  './assets/icon-192.png',
-  './assets/icon-512.png'
+  './js/selector-engine.js',
+  './js/detection-core.js',
+  './models/selector_epp/metadata.json'
 ];
 
 self.addEventListener('install', event => {
@@ -22,7 +23,7 @@ self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
       .then(keys => Promise.all(
-        keys.filter(key => key.startsWith('epp-guard-shell-') && key !== CACHE_NAME).map(key => caches.delete(key))
+        keys.filter(key => (key.startsWith('epp-guard-selector-shell-') || key.startsWith('epp-guard-shell-')) && key !== CACHE_NAME).map(key => caches.delete(key))
       ))
       .then(() => self.clients.claim())
   );
@@ -34,7 +35,7 @@ self.addEventListener('fetch', event => {
 
   // Los modelos y el runtime se obtienen de red para evitar duplicar cientos
   // de MB en la caché administrada por el service worker.
-  if (url.pathname.endsWith('.onnx') || url.hostname.includes('jsdelivr.net')) return;
+  if (url.pathname.endsWith('.onnx') || url.hostname.includes('jsdelivr.net') || url.pathname.includes('/vendor/ort/')) return;
 
   // Al abrir la aplicación, priorizar la versión publicada. La copia local
   // queda disponible si no hay conexión, sin borrar la configuración.

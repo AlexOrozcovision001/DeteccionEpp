@@ -61,17 +61,17 @@ export function csvCell(value) {
 }
 
 export function resultsCsv(results) {
-  const rows = [['archivo', 'estado', 'error', 'anotada', 'ancho', 'alto', 'tiempo_ms', 'clase_id', 'clase', 'confianza', 'x1', 'y1', 'x2', 'y2']];
+  const rows = [['archivo', 'estado', 'error', 'anotada', 'ancho', 'alto', 'tiempo_ms', 'clase_id', 'clase', 'confianza', 'x1', 'y1', 'x2', 'y2', 'modelo_origen', 'peso_sha256']];
   for (const row of results) {
     for (const box of row.detections?.length ? row.detections : [null]) {
       rows.push([row.file, row.status, row.error, row.annotated, row.width, row.height, row.elapsedMs,
-        box?.classId, box?.className, box?.confidence, ...(box?.box || ['', '', '', ''])]);
+        box?.classId, box?.className, box?.confidence, ...(box?.box || ['', '', '', '']), box?.sourceModel, box?.modelSha256]);
     }
   }
   return '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');
 }
 
-export function initImageBank({ prepare, detect }) {
+export function initImageBank({ prepare, detect, details = () => null }) {
   const $ = id => document.getElementById(id);
   let files = [], results = [], entries = [], config = null;
   let active = false, cancelled = false, previewUrl = null, selectedCount = 0;
@@ -129,8 +129,9 @@ export function initImageBank({ prepare, detect }) {
           row.height = image.height;
           status(`Detectando ${index + 1}/${files.length}: ${file.name}`);
           const boxes = await detect(image);
+          row.performance = details();
           row.detections = boxes.map(box => ({ classId: box[5], className: config.classes[box[5]],
-            confidence: box[4], box: box.slice(0, 4) }));
+            confidence: box[4], box: box.slice(0, 4), sourceModel: box[6]?.modelId, modelSha256: box[6]?.sha256 }));
           surface = document.createElement('canvas');
           surface.width = image.width;
           surface.height = image.height;

@@ -1,78 +1,77 @@
-# EPP Guard · Pruebas con YOLO11s Dataset 17
+# EPP Guard · Motor combinado
 
-Aplicación web para detección local de equipos de protección personal con
-ONNX Runtime Web. La versión 15 utiliza un único modelo recuperado:
-`models/yolo11s_dataset17/model_640.onnx`.
+Aplicación web para detección local de equipos de protección personal. La versión
+20.2 integra dos detectores en una sola lista de resultados:
+
+- BuildVision v0.3: cascos y chalecos de seguridad.
+- YOLO11s propio, Dataset 17: personas, gafas de seguridad, guantes, botas,
+  gafas comunes y zapatos comunes.
+
+La selección es fija por clase, a partir del piloto de evaluación. No se compara
+la confianza bruta entre modelos para escoger un ganador por imagen. Los informes
+conservan el modelo de origen y la huella SHA-256 de cada detección.
 
 ## Uso
 
-1. Abra la aplicación en GitHub Pages y configure o desbloquee el administrador.
-2. Pulse **Cargar modelo**, o **Iniciar monitoreo** para cargarlo e iniciar la cámara.
-3. En el administrador también puede abrir una imagen o un video para las pruebas.
-4. Configure los EPP obligatorios y use Benchmark para comparar dispositivos.
+Abra https://alexorozcovision001.github.io/DeteccionEpp/ en Edge o Chrome,
+configure el administrador y pulse **Cargar modelo** o **Iniciar monitoreo**.
+La aplicación mantiene ambos modelos cargados y analiza el mismo fotograma con
+los dos. Use **Banco de imágenes** para procesar lotes y exportar el ZIP.
 
-La selección de modelo y resolución está fija. Las preferencias guardadas de
-versiones anteriores se migran a YOLO11s y 640 px conservando los demás ajustes.
-La aplicación ya no permite importar otro ONNX ni otros metadatos desde la interfaz.
+Entrada fija: 640 × 640, RGB normalizado. Confianza inicial: 0,35. IoU NMS: 0,35.
+YOLO11s conserva la preparación con relleno negro y redimensionado anterior.
+BuildVision utiliza relleno gris 114 y dimensiones enteras. Se reutilizan los
+buffers, con dos preparaciones y dos inferencias secuenciales. WebGPU es la
+primera opción; se intenta WASM si no carga el motor completo. Los FPS visuales
+de cámara y las inferencias por segundo son medidas diferentes.
 
-## Configuración
+## Descarga y privacidad
 
-- Entrada fija `images`: `1 × 3 × 640 × 640`, FP32.
-- Salida `output0`: `1 × 12 × 8400`, con NMS externo.
-- Clases: Person, Hardhat, Safety Vest, Safety Glasses, Gloves,
-  Safety Boots, Regular Glasses y Regular Shoes.
-- WebGPU en navegadores compatibles y WASM como respaldo.
-- Procedencia y SHA-256: consulte `models/README.md`.
+La versión de GitHub Pages carga ONNX Runtime Web 1.27.0 desde jsDelivr, con
+integridad SRI del JavaScript, y BuildVision desde una revisión fija del autor
+en Hugging Face. YOLO11s permanece en este repositorio. Se verifica el SHA-256
+de ambos pesos antes de crear las sesiones y se conservan en caché si el
+navegador lo permite. Se necesita Internet para obtener los recursos que
+todavía no estén disponibles en caché. Los recursos WebAssembly también se
+obtienen de la misma versión fija del runtime.
 
-## Prueba local
+Las imágenes y el video se procesan en el dispositivo. El procesamiento del
+banco no envía imágenes a GitHub, Hugging Face, jsDelivr ni ThingSpeak. Los
+envíos opcionales de evidencias e IoT requieren configuración en la aplicación.
 
-```bash
-python3 -m http.server 8000
-```
+## Comparación
 
-Abra `http://localhost:8000`. En otro dispositivo, la cámara requiere HTTPS.
-GitHub Pages ofrece HTTPS. No abra `index.html` mediante `file://`.
+El enlace al final de la aplicación abre `comparacion.html`. Permite medir
+distintas preparaciones con los mismos pesos y umbrales, o sólo el motor final.
+Exporta tiempos y cajas. TP, FP y FN requieren referencias anotadas y revisadas.
 
-## Resultados y documentación
+En el banco de desarrollo de 86 fotos y 153 revisiones de clase, el motor
+combinado obtuvo 93 TP, 24 FP y 144 FN: precisión 79,49 %, sensibilidad 39,24 %
+y F1 52,54 %. La aplicación original obtuvo un F1 de 36,16 %. El tiempo medio
+en el navegador ensayado pasó de 260,1 a 536,4 ms por imagen. Esta selección y
+su preparación se ajustaron con el banco conocido. Falta validación independiente
+con imágenes nuevas y continuidad en video real. No se demuestra confiabilidad
+general ni mayor velocidad.
 
-Los informes de la comparación histórica n/s/m de Dataset 17 permanecen en
-`docs/evaluation/dataset17_models_comparison_v1`. No certifican por sí solos
-la equivalencia exacta del ONNX recuperado con aquellos checkpoints.
-Use las pruebas actuales para medir la carga y la inferencia en cada dispositivo.
-Los scripts de exportación se conservan para cuando se recuperen los pesos `.pt`.
+## Desarrollo
 
-## Publicación
+Para una prueba local, sirva la carpeta por HTTP y abra localhost. La cámara
+fuera de localhost requiere HTTPS. GitHub Pages proporciona HTTPS. Pages no
+añade las cabeceras COOP/COEP del servidor local utilizado en el piloto, por lo
+que el respaldo WASM puede utilizar un solo hilo. La velocidad debe medirse
+en el navegador y dispositivo de destino.
 
-Publique la rama `main` desde la raíz. El ONNX está incluido como archivo binario
-normal. La versión de caché y las referencias de la aplicación se actualizaron
-para que los navegadores reciban la configuración de modelo único.
+Pruebas: `node --test tests/selector.test.mjs tests/image-bank.test.mjs`.
+El historial, modelos anteriores, scripts de exportación y documentos de
+evaluación permanecen disponibles. Los modelos anteriores no son componentes
+activos del motor combinado.
 
-Las claves opcionales de evidencia y ThingSpeak se conservan durante la pestaña
-activa. La carga del modelo y la inferencia se realizan en el dispositivo.
+## Fuentes
 
-## Banco de imágenes (versión 19)
+Pesos propios: YOLO11s entrenado con Dataset 17. Modelo complementario:
+https://huggingface.co/constructelligence/construction-site-safety-hazards
 
-En el panel del administrador, use **Seleccionar imágenes** para cargar varios
-archivos o **Seleccionar carpeta** para incluir las imágenes de sus subcarpetas.
-Pulse **Aplicar detección**; el modelo fijo se carga automáticamente si hace falta.
-El monitoreo se detiene mientras se procesa el lote. Para retomarlo, inicie la cámara.
+Runtime: https://github.com/microsoft/onnxruntime
 
-- Formatos: JPG/JPEG, PNG, WebP y BMP. Los demás archivos se omiten.
-- Máximo 500 imágenes por lote, 40 MB y 24 megapíxeles por imagen.
-- Se procesa una imagen a la vez, con la confianza y el IoU configurados.
-- Se usa la imagen completa, sin ROI, seguimiento ni persistencia temporal.
-- **Cancelar lote** termina la imagen en curso y conserva los resultados parciales.
-- **Descargar resultados ZIP** genera `imagenes/` con JPEG anotados,
-  `detecciones.csv` y `resultados.json`. Los informes incluyen archivos sin
-  detecciones y errores; el JSON conserva las clases, configuración y coordenadas
-  `[x1,y1,x2,y2]` en píxeles de la imagen decodificada.
-- Los nombres de salida llevan un índice para evitar colisiones entre carpetas.
-- Al alcanzar 100 MB de imágenes de salida, el lote se detiene y permite descargar
-  lo procesado. Divida bancos grandes en varios lotes.
-
-La detección y exportación son locales y no envían el banco al servidor de
- evidencias ni a ThingSpeak. El banco informa detecciones por imagen; no genera
- dictámenes de cumplimiento basados en la persistencia temporal de la cámara.
-Los resultados se conservan en memoria hasta iniciar otro lote o cerrar/recargar
-la página. Descargue el ZIP antes de hacerlo.
-
+Los avisos y las huellas de los componentes se conservan en `licenses/` y
+`models/selector_epp/metadata.json`.
