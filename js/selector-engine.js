@@ -1,10 +1,10 @@
 import {CLASSES,BASE_CLASS_MAP,decodeNative} from './detection-core.js';
 
 const CACHE='epp-selector-weights-v20';
-export function configureRuntime(ort) {
+export function configureRuntime(ort, wasmWorker = false) {
   ort.env.wasm.wasmPaths=globalThis.__EPP_RUNTIME_BASE__ || new URL('../vendor/ort/',import.meta.url).href;
   ort.env.wasm.numThreads=globalThis.crossOriginIsolated?Math.max(1,Math.min(4,globalThis.navigator?.hardwareConcurrency||1)):1;
-  ort.env.wasm.proxy=false;
+  ort.env.wasm.proxy=wasmWorker;
 }
 function adapterInfo(adapter,device) {
   const info=device?.adapterInfo||adapter?.info||{};
@@ -26,8 +26,9 @@ export async function checkedModelBytes(spec,onStatus=()=>{}) {
 }
 
 export class SelectorEngine {
-  constructor({ort,models,onStatus=()=>{},provider='auto',graphCapture=true,loadBytes=checkedModelBytes,warmupRuns=3}={}) {
-    this.ort=ort||globalThis.ort;this.models=models;this.onStatus=onStatus;
+  constructor({ort,models,onStatus=()=>{},provider='auto',graphCapture=true,loadBytes=checkedModelBytes,warmupRuns=3,loadWasmWorkerRuntime=null}={}) {
+    this.primaryRuntime=ort||globalThis.ort;this.ort=this.primaryRuntime;this.models=models;this.onStatus=onStatus;
+    this.loadWasmWorkerRuntime=loadWasmWorkerRuntime;
     this.requestedProvider=provider;this.requestGraphCapture=graphCapture;
     this.loadBytes=loadBytes;this.warmupRuns=warmupRuns;
     this.sessions=new Map();this.ready=false;this.busy=false;this.loading=null;this.lastRun=null;this.attempts=[];
@@ -40,16 +41,24 @@ export class SelectorEngine {
     this.loading=this.initialize();try{return await this.loading;}finally{this.loading=null;}
   }
   async initialize() {
-    configureRuntime(this.ort);
     const started=performance.now();let adapter=null;
     if(this.requestedProvider!=='wasm'&&globalThis.navigator?.gpu)try{adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});}catch(_){}
     const configs=adapter?[(this.requestGraphCapture?{provider:'webgpu',graph:true}:null),{provider:'webgpu',graph:false},{provider:'wasm',graph:false}].filter(Boolean):[{provider:'wasm',graph:false}];
     if(this.requestedProvider==='webgpu'&&!adapter)throw Error('WebGPU no está disponible en este navegador.');
+    if (this.loadWasmWorkerRuntime && this.requestedProvider !== 'webgpu') {
+      configs.splice(configs.length - 1, 0, { provider: 'wasm', graph: false, wasmWorker: true });
+    }
     let lastError=null;
     for(const config of configs) {
       if(this.requestedProvider==='webgpu'&&config.provider!=='webgpu')continue;
       this.provider=config.provider;this.graphCapture=config.graph;this.loadStats=[];
+      this.wasmWorker = Boolean(config.wasmWorker);
       try {
+        this.ort = this.wasmWorker ? await this.loadWasmWorkerRuntime() : this.primaryRuntime;
+        if (this.wasmWorker && this.ort === this.primaryRuntime) {
+          throw Error('No se pudo aislar el runtime WASM del hilo principal.');
+        }
+        configureRuntime(this.ort, this.wasmWorker);
         if(config.provider==='webgpu')this.ort.env.webgpu.adapter=adapter;
         for(const spec of this.models) {
           const start=performance.now();const loaded=await this.loadBytes(spec,this.onStatus);const downloaded=performance.now();
@@ -72,7 +81,7 @@ export class SelectorEngine {
           if(this.gpuBuffer)this.gpuDevice.queue.writeBuffer(this.gpuBuffer,0,zero);
           for(const spec of this.models)for(let i=0;i<this.warmupRuns;i++){
             this.onStatus(`Preparando motor · ${spec.id}…`);
-            const output=await this.sessions.get(spec.id).run({[this.sessions.get(spec.id).inputNames[0]]:this.gpuTensor||cpuTensor});
+            const output=await this.runModel(this.sessions.get(spec.id), zero, cpuTensor);
             try{const t=output[this.sessions.get(spec.id).outputNames[0]];if(t.dims[1]!==4+spec.nativeClasses.length&&t.dims[2]!==4+spec.nativeClasses.length)throw Error('Clases de salida incompatibles.');}
             finally{for(const t of Object.values(output))t.dispose?.();}
             await new Promise(resolve=>setTimeout(resolve,0));
@@ -80,11 +89,22 @@ export class SelectorEngine {
         }finally{cpuTensor.dispose?.();}
         this.warmupMs=performance.now()-warmStart;this.loadMs=performance.now()-started;
         this.adapter=config.provider==='webgpu'?adapterInfo(adapter,this.gpuDevice):null;this.ready=true;return this;
-      }catch(error){lastError=error;this.attempts.push({provider:config.provider,graphCapture:config.graph,error:String(error?.message||error).slice(0,700)});await this.releaseSessions();}
+      }catch(error){lastError=error;this.attempts.push({provider:config.provider,graphCapture:config.graph,wasmWorker:this.wasmWorker,error:String(error?.message||error).slice(0,700)});await this.releaseSessions();}
     }
     throw Error('No se pudo cargar el motor completo: '+(lastError?.message||lastError));
   }
   async warmup(){if(!this.ready)await this.init();}
+  async runModel(session, input, cpuTensor) {
+    // ORT transfiere el buffer al worker. Copiarlo conserva la entrada reutilizable.
+    const transferTensor = this.wasmWorker
+      ? new this.ort.Tensor('float32', input.slice(), [1, 3, 640, 640])
+      : null;
+    try {
+      return await session.run({ [session.inputNames[0]]: transferTensor ?? this.gpuTensor ?? cpuTensor });
+    } finally {
+      transferTensor?.dispose();
+    }
+  }
   async infer(prepared,{confidence=.35,iou=.35,strategy='selector',includeRaw=false,experts=null,prepareForModel=null}={}) {
     if(!this.ready)throw Error('El motor no está cargado.');if(this.busy)throw Error('Ya hay una inferencia en curso.');
     if(!['base','selector'].includes(strategy))throw Error('Estrategia desconocida.');
@@ -100,7 +120,7 @@ export class SelectorEngine {
         if(index>0&&prepareForModel){extraPreprocessMs+=current.preprocessMs;if(this.gpuBuffer){const t=performance.now();this.gpuDevice.queue.writeBuffer(this.gpuBuffer,0,current.input);uploadMs+=performance.now()-t;}}
         const session=this.sessions.get(spec.id),t=performance.now();let output=null;
         try{
-          output=await session.run({[session.inputNames[0]]:this.gpuTensor||current.tensor});
+          output=await this.runModel(session,current.input,current.tensor);
           const tensor=output[session.outputNames[0]];
           const data=tensor.location==='gpu-buffer'?await tensor.getData():tensor.data;
           const inferenceMs=performance.now()-t,postStart=performance.now();
@@ -119,7 +139,7 @@ export class SelectorEngine {
     }finally{this.busy=false;}
   }
   describe() {
-    return {engine:'EPP Guard · Selector por clase',version:'20.2.0',classes:CLASSES,inputSize:640,provider:this.provider||null,graphCaptureRequested:!!this.graphCapture,gpuInputBinding:!!this.gpuBuffer,wasmThreads:this.ort.env.wasm.numThreads,adapter:this.adapter||null,models:this.models.map(m=>({id:m.id,sha256:m.sha256,source:m.source,nativeClasses:m.nativeClasses,selectedClassMap:m.selectedClassMap,preprocessing:m.preprocessing||{padding:114,legacyResize:false}})),selection:{...this.selection},preprocess:{RGB:true,normalized:255,sharedBuffers:true,profiles:this.models.map(m=>({modelId:m.id,...(m.preprocessing||{padding:114,legacyResize:false})}))},loadStats:this.loadStats||[],warmupMs:this.warmupMs||0,loadMs:this.loadMs||0,fallbackAttempts:this.attempts};
+    return {engine:'EPP Guard · Selector por clase',version:'20.3.0',classes:CLASSES,inputSize:640,provider:this.provider||null,graphCaptureRequested:!!this.graphCapture,gpuInputBinding:!!this.gpuBuffer,wasmThreads:this.ort.env.wasm.numThreads,wasmWorker:!!this.wasmWorker,adapter:this.adapter||null,models:this.models.map(m=>({id:m.id,sha256:m.sha256,source:m.source,nativeClasses:m.nativeClasses,selectedClassMap:m.selectedClassMap,preprocessing:m.preprocessing||{padding:114,legacyResize:false}})),selection:{...this.selection},preprocess:{RGB:true,normalized:255,sharedBuffers:true,profiles:this.models.map(m=>({modelId:m.id,...(m.preprocessing||{padding:114,legacyResize:false})}))},loadStats:this.loadStats||[],warmupMs:this.warmupMs||0,loadMs:this.loadMs||0,fallbackAttempts:this.attempts};
   }
   async releaseSessions() {
     for(const s of this.sessions.values())try{await s.release();}catch(_){}

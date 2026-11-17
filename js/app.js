@@ -1,7 +1,7 @@
 import { initImageBank } from './image-bank.js?v=20.2';
-import { SelectorEngine, configureRuntime } from './selector-engine.js';
+import { SelectorEngine } from './selector-engine.js?v=20.3';
 import { ImagePreprocessor, FrameSnapshot } from './detection-core.js';
-await window.__ORT_READY__;
+const { runtime: ort, webGpuRuntime } = await window.__ORT_READY__;
 
 const $ = id => document.getElementById(id);
 
@@ -15,7 +15,7 @@ const DEVICE = {
   cores: Number(navigator.hardwareConcurrency || 0)
 };
 
-const APP_VERSION = '20.2.0';
+const APP_VERSION = '20.3.0';
 const ORT_VERSION = '1.27.0';
 const DEFAULT_MODEL_KEY = 'selector_epp';
 const VALIDATED_INPUT_SIZE = 640;
@@ -25,20 +25,22 @@ const MAX_DETECTIONS = 300;
 DEVICE.lowMemory = DEVICE.isMobile && DEVICE.memoryGB > 0 && DEVICE.memoryGB <= 4;
 DEVICE.lowCpu = DEVICE.isMobile && DEVICE.cores > 0 && DEVICE.cores <= 4;
 
-function preferredExecutionProvider() {
-  if (DEVICE.isIOS) return 'wasm';
-  if ('gpu' in navigator) return 'webgpu';
-  return 'wasm';
-}
+const platformLabel = DEVICE.isIOS ? 'iOS' : DEVICE.isAndroid ? 'Android' : 'PC';
 
-function devicePerformanceProfile() {
-  const provider = preferredExecutionProvider();
-
+function devicePerformanceProfile(provider = session?.provider || (webGpuRuntime ? 'webgpu' : 'wasm')) {
   if (DEVICE.isIOS) {
+    if (provider === 'webgpu') {
+      return {
+        name: 'iPhone / iPad · WebGPU',
+        provider, modelKey: DEFAULT_MODEL_KEY, inputSize: VALIDATED_INPUT_SIZE,
+        inferenceMs: 250, cameraWidth: 640, cameraHeight: 480, cameraFps: 24,
+        allowHeavyModel: false
+      };
+    }
     return {
       name: 'iPhone / iPad · modo seguro',
       provider: 'wasm', modelKey: DEFAULT_MODEL_KEY, inputSize: VALIDATED_INPUT_SIZE,
-      inferenceMs: 1500, cameraWidth: 640, cameraHeight: 480, cameraFps: 12,
+      inferenceMs: 1500, cameraWidth: 640, cameraHeight: 480, cameraFps: 20,
       allowHeavyModel: false
     };
   }
@@ -260,7 +262,6 @@ const colors = [
   '#bcaaa4'  // Regular Shoes
 ];
 
-configureRuntime(ort);
 
 
 function pushPerfSample(list, value) {
@@ -884,7 +885,17 @@ async function createSession(_model, inputSize = VALIDATED_INPUT_SIZE, modelKey 
   try {
     if (!metadata?.models?.length) throw Error('No se encontró la configuración del motor.');
     if (session) { await session.release(); session = null; }
-    next = new SelectorEngine({ort, models: metadata.models, onStatus: setStatus, provider: DEVICE.isIOS ? 'wasm' : 'auto'});
+    next = new SelectorEngine({
+      ort,
+      models: metadata.models,
+      onStatus: setStatus,
+      provider: webGpuRuntime ? 'auto' : 'wasm',
+      graphCapture: !DEVICE.isIOS,
+      warmupRuns: DEVICE.isIOS ? 1 : 3,
+      loadWasmWorkerRuntime: DEVICE.isIOS && typeof Worker === 'function'
+        ? window.__EPP_LOAD_WORKER_RUNTIME__
+        : null
+    });
     await next.init();
     session = next; next = null;
     const info = session.describe();
@@ -896,7 +907,7 @@ async function createSession(_model, inputSize = VALIDATED_INPUT_SIZE, modelKey 
     loadedModelKey = modelKey; loadedModelSize = inputSize;
     currentModelKey = modelKey; currentProfile = inputSize; state.inputSize = inputSize;
     $('provider').textContent = info.provider.toUpperCase();
-    $('engineBadge').textContent = `Motor: ${info.provider.toUpperCase()} · automático`;
+    $('engineBadge').textContent = `Motor: ${info.provider.toUpperCase()} · ${platformLabel}${info.wasmWorker ? ' · worker' : ''}`;
     $('engineBadge').className = 'badge pass';
     $('inputSize').textContent = `${inputSize}×${inputSize}`;
     $('activeModel').textContent = modelLabel(modelKey);
@@ -906,7 +917,7 @@ async function createSession(_model, inputSize = VALIDATED_INPUT_SIZE, modelKey 
     $('ips').textContent = '0.0 IPS';
     if (!running) resetTracking('motor automático cargado');
     if (DEVICE.isMobile && info.provider === 'wasm') {
-      state.inferenceMinIntervalMs = Math.max(state.inferenceMinIntervalMs, DEVICE.isIOS ? 1500 : 700);
+      state.inferenceMinIntervalMs = Math.max(state.inferenceMinIntervalMs, devicePerformanceProfile('wasm').inferenceMs);
       if ($('frameSkip')) $('frameSkip').value = String(state.inferenceMinIntervalMs);
     }
     setStatus(`Motor automático EPP listo con ${info.provider.toUpperCase()}.`);
@@ -3892,9 +3903,9 @@ function applyDeviceProfile() {
     }
   }
 
-  if ($('provider')) $('provider').textContent = profile.provider.toUpperCase();
+  if ($('provider')) $('provider').textContent = session?.ready ? session.provider.toUpperCase() : '—';
   if ($('engineBadge')) {
-    $('engineBadge').textContent = `Motor: ${profile.provider.toUpperCase()} · ${DEVICE.isIOS ? 'iOS' : DEVICE.isAndroid ? 'Android' : 'PC'}`;
+    $('engineBadge').textContent = `Motor: ${session?.ready ? session.provider.toUpperCase() : 'sin iniciar'} · ${platformLabel}`;
   }
 
   updateSystemDiagnostics();

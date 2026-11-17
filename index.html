@@ -12,29 +12,29 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="css/styles.css?v=20.2">
   <script>
-    window.__EPP_BOOT__ = (() => {
-      const ua = navigator.userAgent;
-      const isIOS = /iPad|iPhone|iPod/.test(ua) ||
-        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-      const isAndroid = /Android/i.test(ua);
-      return { isIOS, isAndroid };
-    })();
-
-    // iOS carga el runtime WASM puro. Android/PC cargan el bundle WebGPU,
-    // que conserva fallback WASM cuando navigator.gpu no está disponible.
     window.__EPP_RUNTIME_BASE__ = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/";
-    window.__ORT_READY__ = new Promise((resolve, reject) => {
+    const loadRuntime = useWebGpu => new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      const ortVersion = '1.27.0';
-      script.src = window.__EPP_BOOT__.isIOS
-        ? window.__EPP_RUNTIME_BASE__ + 'ort.min.js'
-        : window.__EPP_RUNTIME_BASE__ + 'ort.webgpu.min.js';
+      script.src = window.__EPP_RUNTIME_BASE__ + (useWebGpu ? 'ort.webgpu.min.js' : 'ort.min.js');
       script.crossOrigin = 'anonymous';
-      script.integrity = window.__EPP_BOOT__.isIOS ? "sha384-uEaiZh7//Wy463wyKt2IRGCp/U7xzZL3k9Qd5Nm760KK9EkwN2nPN2DSEELB6WgC" : "sha384-vRrDQHAbl9gWevu3ErZ/gXohErGlZmJy4wyowACQUyuTXCTWAgX8fpBBg70OGWVv";
-      script.onload = resolve;
+      script.integrity = useWebGpu ? "sha384-vRrDQHAbl9gWevu3ErZ/gXohErGlZmJy4wyowACQUyuTXCTWAgX8fpBBg70OGWVv" : "sha384-uEaiZh7//Wy463wyKt2IRGCp/U7xzZL3k9Qd5Nm760KK9EkwN2nPN2DSEELB6WgC";
+      script.onload = () => resolve(window.ort);
       script.onerror = () => reject(new Error('No se pudo cargar ONNX Runtime Web.'));
       document.head.appendChild(script);
     });
+    window.__ORT_READY__ = (async () => {
+      if (typeof navigator.gpu?.requestAdapter === 'function') {
+        try {
+          return { runtime: await loadRuntime(true), webGpuRuntime: true };
+        } catch (error) {
+          console.warn('No se pudo cargar el runtime WebGPU:', error);
+        }
+      }
+      return { runtime: await loadRuntime(false), webGpuRuntime: false };
+    })();
+    // El proxy WASM necesita su propia instancia de ONNX Runtime.
+    let workerRuntime;
+    window.__EPP_LOAD_WORKER_RUNTIME__ = () => workerRuntime ??= loadRuntime(false);
   </script>
 </head>
 <body class="monitor-mode">
@@ -309,7 +309,7 @@
 <p class="hint" style="padding:0 24px"><a href="comparacion.html">Prueba comparativa en este navegador</a></p>
 
 <section id="printableReport" class="print-report" aria-hidden="true"></section>
-<script type="module" src="js/app.js?v=20.2"></script>
+<script type="module" src="js/app.js?v=20.3"></script>
 </body>
 </html>
 

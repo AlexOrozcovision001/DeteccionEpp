@@ -47,3 +47,48 @@ test('carga incompleta libera la sesión parcial y no anuncia motor listo',async
 test('bloqueo de inferencia evita solapamiento de entradas y se restablece al terminar',async()=>{
  const mock=runtime({delay:10}),engine=new SelectorEngine({ort:mock.ort,models,provider:'wasm',loadBytes:bytes,warmupRuns:0});await engine.init();const p={tensor:{},input:[],transform:letterbox(640,640),preprocessMs:0};const first=engine.infer(p);await assert.rejects(engine.infer(p),/curso/);await first;assert.equal(engine.busy,false);await engine.release();
 });
+
+test('el respaldo WASM transfiere copias y conserva la entrada de ambos modelos', async () => {
+  const primary = runtime();
+  const worker = runtime();
+  const engine = new SelectorEngine({
+    ort: primary.ort, models, provider: 'wasm', loadBytes: bytes,
+    loadWasmWorkerRuntime: async () => worker.ort
+  });
+  await engine.init();
+  assert.equal(engine.describe().wasmWorker, true);
+  assert.equal(primary.created, 0);
+  assert.equal(worker.ort.env.wasm.proxy, true);
+
+  const input = new Float32Array(3 * 640 * 640);
+  input[0] = 0.5;
+  for (const session of engine.sessions.values()) {
+    const run = session.run;
+    session.run = feeds => {
+      const buffer = feeds.images.data.buffer;
+      assert.equal(feeds.images.data[0], 0.5);
+      const result = run(feeds);
+      structuredClone(buffer, { transfer: [buffer] });
+      return result;
+    };
+  }
+  const prepared = { input, transform: letterbox(640, 640), padding: 114, preprocessMs: 1 };
+  assert.equal((await engine.infer(prepared)).boxes.length, 2);
+  assert.equal(input[0], 0.5);
+  await engine.release();
+});
+
+test('si el worker WASM falla, arranca los dos modelos con el runtime principal', async () => {
+  const primary = runtime();
+  const worker = runtime({ failSecond: true });
+  const engine = new SelectorEngine({
+    ort: primary.ort, models, provider: 'wasm', loadBytes: bytes, warmupRuns: 0,
+    loadWasmWorkerRuntime: async () => worker.ort
+  });
+  await engine.init();
+  assert.equal(worker.released, 1);
+  assert.equal(primary.created, 2);
+  assert.equal(engine.describe().wasmWorker, false);
+  assert.equal(engine.describe().fallbackAttempts[0].wasmWorker, true);
+  await engine.release();
+});
