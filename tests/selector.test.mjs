@@ -16,6 +16,57 @@ test('supresión uno a uno conserva clases distintas y procedencia de etiquetas'
  const b=[0,0,100,100,.9,1],c=[...b];c[4]=.8;const d=[...c];d[5]=4;assert.equal(suppress([b,c,d]).length,2);
  const r=decodeNative(output(14,3),letterbox(640,640),models[1]);assert.equal(r.boxes[0][5],2);assert.equal(r.boxes[0][6].nativeClassName,'safety vest');
 });
+
+test('la supresión conserva el orden anterior con empates, clases y límites de candidatos', () => {
+  const boxes = Array.from({ length: 1500 }, (_, i) => {
+    const x = i % 37 * 7;
+    const y = i % 29 * 9;
+    return [x, y, x + 60, y + 80, i % 10 / 10, i % 3];
+  });
+  for (const threshold of [0, 0.35, 1]) {
+    const expected = [];
+    for (const classId of [0, 1, 2]) {
+      let candidates = boxes.filter(box => box[5] === classId)
+        .sort((a, b) => b[4] - a[4]).slice(0, 100);
+      while (candidates.length) {
+        const current = candidates.shift();
+        expected.push(current);
+        candidates = candidates.filter(box => {
+          const width = Math.max(0, Math.min(current[2], box[2]) - Math.max(current[0], box[0]));
+          const height = Math.max(0, Math.min(current[3], box[3]) - Math.max(current[1], box[1]));
+          const intersection = width * height;
+          return intersection / (9600 - intersection) <= threshold;
+        });
+      }
+    }
+    expected.sort((a, b) => b[4] - a[4]);
+    assert.deepEqual(suppress(boxes, threshold, 25, 100), expected.slice(0, 25));
+  }
+});
+
+test('la decodificación produce las mismas cajas con atributos por fila o por plano', () => {
+  const count = 3;
+  const attributes = CLASSES.length + 4;
+  const rows = new Float32Array(count * attributes);
+  for (let i = 0; i < count; i++) {
+    rows.set([100 + i * 150, 200, 60, 80], i * attributes);
+    rows[i * attributes + 4 + i] = 0.9;
+  }
+  const planes = new Float32Array(rows.length);
+  for (let row = 0; row < count; row++) {
+    for (let attribute = 0; attribute < attributes; attribute++) {
+      planes[attribute * count + row] = rows[row * attributes + attribute];
+    }
+  }
+  const options = { classMap: { 0: 0, 1: 1, 2: 2 } };
+  const transform = letterbox(640, 480);
+  const expected = decodeNative({ dims: [1, count, attributes], data: rows }, transform, models[0], options);
+  assert.equal(expected.boxes.length, 3);
+  assert.deepEqual(
+    decodeNative({ dims: [1, attributes, count], data: planes }, transform, models[0], options),
+    expected
+  );
+});
 function runtime({failSecond=false,delay=0}={}) {
  let created=0,released=0;const inputs=[];
  class Tensor{constructor(type,data,dims){this.data=data;this.dims=dims;}dispose(){}}

@@ -1,4 +1,4 @@
-import {CLASSES,BASE_CLASS_MAP,decodeNative} from './detection-core.js';
+import {CLASSES,BASE_CLASS_MAP,decodeNative} from './detection-core.js?v=20.4';
 
 const CACHE='epp-selector-weights-v20';
 export function configureRuntime(ort, wasmWorker = false) {
@@ -139,7 +139,7 @@ export class SelectorEngine {
     }finally{this.busy=false;}
   }
   describe() {
-    return {engine:'EPP Guard · Selector por clase',version:'20.3.0',classes:CLASSES,inputSize:640,provider:this.provider||null,graphCaptureRequested:!!this.graphCapture,gpuInputBinding:!!this.gpuBuffer,wasmThreads:this.ort.env.wasm.numThreads,wasmWorker:!!this.wasmWorker,adapter:this.adapter||null,models:this.models.map(m=>({id:m.id,sha256:m.sha256,source:m.source,nativeClasses:m.nativeClasses,selectedClassMap:m.selectedClassMap,preprocessing:m.preprocessing||{padding:114,legacyResize:false}})),selection:{...this.selection},preprocess:{RGB:true,normalized:255,sharedBuffers:true,profiles:this.models.map(m=>({modelId:m.id,...(m.preprocessing||{padding:114,legacyResize:false})}))},loadStats:this.loadStats||[],warmupMs:this.warmupMs||0,loadMs:this.loadMs||0,fallbackAttempts:this.attempts};
+    return {engine:'EPP Guard · Selector por clase',version:'20.4.0',classes:CLASSES,inputSize:640,provider:this.provider||null,graphCaptureRequested:!!this.graphCapture,gpuInputBinding:!!this.gpuBuffer,wasmThreads:this.ort.env.wasm.numThreads,wasmWorker:!!this.wasmWorker,adapter:this.adapter||null,models:this.models.map(m=>({id:m.id,sha256:m.sha256,source:m.source,nativeClasses:m.nativeClasses,selectedClassMap:m.selectedClassMap,preprocessing:m.preprocessing||{padding:114,legacyResize:false}})),selection:{...this.selection},preprocess:{RGB:true,normalized:255,sharedBuffers:true,profiles:this.models.map(m=>({modelId:m.id,...(m.preprocessing||{padding:114,legacyResize:false})}))},loadStats:this.loadStats||[],warmupMs:this.warmupMs||0,loadMs:this.loadMs||0,fallbackAttempts:this.attempts};
   }
   async releaseSessions() {
     for(const s of this.sessions.values())try{await s.release();}catch(_){}

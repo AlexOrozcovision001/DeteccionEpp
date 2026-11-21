@@ -10,12 +10,24 @@ export function overlap(a,b) {
 }
 
 export function suppress(boxes,threshold=.35,maxDetections=300,maxCandidates=1200) {
-  const result=[];
-  for (const classId of [...new Set(boxes.map(b=>b[5]))].sort((a,b)=>a-b)) {
-    let queue=boxes.filter(b=>b[5]===classId).sort((a,b)=>b[4]-a[4]).slice(0,maxCandidates);
-    while (queue.length) {
-      const current=queue.shift();result.push(current);
-      queue=queue.filter(b=>overlap(current,b)<=threshold);
+  const result = [];
+  const byClass = new Map();
+  for (const box of boxes) {
+    if (!byClass.has(box[5])) byClass.set(box[5], []);
+    byClass.get(box[5]).push(box);
+  }
+  for (const classId of [...byClass.keys()].sort((a, b) => a - b)) {
+    const candidates = byClass.get(classId).sort((a, b) => b[4] - a[4]).slice(0, maxCandidates);
+    const suppressed = new Uint8Array(candidates.length);
+    for (let i = 0; i < candidates.length; i++) {
+      if (suppressed[i]) continue;
+      const current = candidates[i];
+      result.push(current);
+      for (let j = i + 1; j < candidates.length; j++) {
+        if (!suppressed[j] && !(overlap(current, candidates[j]) <= threshold)) {
+          suppressed[j] = 1;
+        }
+      }
     }
   }
   return result.sort((a,b)=>b[4]-a[4]).slice(0,maxDetections);
@@ -72,16 +84,18 @@ export function decodeNative(tensor,transform,spec,{confidence=.35,iou=.35,class
   const dims=tensor.dims,data=tensor.data,nc=spec.nativeClasses.length;
   if (dims.length!==3||dims[0]!==1||!(dims[1]===nc+4||dims[2]===nc+4)) throw Error(`Salida incompatible de ${spec.id}: ${dims.join('×')}.`);
   const transposed=dims[1]===nc+4,count=transposed?dims[2]:dims[1],attributes=nc+4;
-  const get=(i,a)=>transposed?data[a*count+i]:data[i*attributes+a];
+  const attributeStride = transposed ? count : 1;
+  const rowStride = transposed ? 1 : attributes;
   const rows=[],{scale,padX,padY,crop,sourceWidth,sourceHeight}=transform;
   for(let i=0;i<count;i++) {
+    const offset = i * rowStride;
     let score=-Infinity,nativeClass=-1;
     // Buscar primero entre TODAS las clases nativas, también las NO-*.
     // Filtrar antes de esta búsqueda convertiría ausencias en equipos presentes.
-    for(let c=0;c<nc;c++){const s=get(i,4+c);if(s>score){score=s;nativeClass=c;}}
+    for(let c=0;c<nc;c++){const s=data[offset+(4+c)*attributeStride];if(s>score){score=s;nativeClass=c;}}
     if(!Number.isFinite(score)||score<confidence)continue;
-    const x=get(i,0),y=get(i,1),w=get(i,2),h=get(i,3);
-    if(![x,y,w,h].every(Number.isFinite)||w<=0||h<=0)continue;
+    const x=data[offset],y=data[offset+attributeStride],w=data[offset+2*attributeStride],h=data[offset+3*attributeStride];
+    if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)continue;
     const b=[Math.max(crop.x,(x-w/2-padX)/scale+crop.x),Math.max(crop.y,(y-h/2-padY)/scale+crop.y),Math.min(sourceWidth,crop.x+crop.width,(x+w/2-padX)/scale+crop.x),Math.min(sourceHeight,crop.y+crop.height,(y+h/2-padY)/scale+crop.y),score,nativeClass];
     if(b[2]>b[0]&&b[3]>b[1])rows.push(b);
   }

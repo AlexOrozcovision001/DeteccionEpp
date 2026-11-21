@@ -1,13 +1,13 @@
-const CACHE_NAME = 'epp-guard-selector-shell-v20.3';
+const CACHE_NAME = 'epp-guard-selector-shell-v20.4';
 const APP_SHELL = [
   './',
   './index.html',
   './css/styles.css?v=20.2',
-  './js/app.js?v=20.3',
+  './js/app.js?v=20.4',
   './js/image-bank.js?v=20.2',
   './manifest.webmanifest',
-  './js/selector-engine.js?v=20.3',
-  './js/detection-core.js',
+  './js/selector-engine.js?v=20.4',
+  './js/detection-core.js?v=20.4',
   './models/selector_epp/metadata.json'
 ];
 

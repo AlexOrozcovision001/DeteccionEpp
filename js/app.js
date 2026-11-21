@@ -1,6 +1,6 @@
 import { initImageBank } from './image-bank.js?v=20.2';
-import { SelectorEngine } from './selector-engine.js?v=20.3';
-import { ImagePreprocessor, FrameSnapshot } from './detection-core.js';
+import { SelectorEngine } from './selector-engine.js?v=20.4';
+import { ImagePreprocessor, FrameSnapshot } from './detection-core.js?v=20.4';
 const { runtime: ort, webGpuRuntime } = await window.__ORT_READY__;
 
 const $ = id => document.getElementById(id);
@@ -15,7 +15,7 @@ const DEVICE = {
   cores: Number(navigator.hardwareConcurrency || 0)
 };
 
-const APP_VERSION = '20.3.0';
+const APP_VERSION = '20.4.0';
 const ORT_VERSION = '1.27.0';
 const DEFAULT_MODEL_KEY = 'selector_epp';
 const VALIDATED_INPUT_SIZE = 640;
@@ -91,6 +91,10 @@ const imageCanvas = $('imageCanvas');
 const imageCtx = imageCanvas.getContext('2d');
 
 let session = null;
+let lastOverlayBoxes = null;
+let lastOverlayPeople = null;
+let lastOverlayWidth = 0;
+let lastOverlayHeight = 0;
 let loadedModelKey = null;
 let loadedModelSize = null;
 let modelLoadInProgress = false;
@@ -1232,6 +1236,8 @@ async function openImage(file) {
 function stopSource(clearRoi = false) {
   if (benchmarkState.active) stopBenchmark(false);
   running = false;
+  lastOverlayBoxes = null;
+  lastOverlayPeople = null;
   cameraFpsMeterToken += 1;
   currentCameraFps = 0;
   resetTracking('fuente detenida');
@@ -1984,6 +1990,10 @@ function render(boxes = lastBoxes, people = lastPeople, updateUi = true) {
     renderCompliance(people);
     $('detectionCount').textContent = boxes.length;
   }
+  lastOverlayBoxes = boxes;
+  lastOverlayPeople = people;
+  lastOverlayWidth = width;
+  lastOverlayHeight = height;
 }
 
 function renderCompliance(people) {
@@ -3154,9 +3164,16 @@ function renderLoop() {
 
   lastRenderAt = now;
 
-  // El overlay se redibuja de forma independiente de ONNX, pero en móviles
-  // se limita la frecuencia para evitar consumo innecesario de CPU/GPU.
-  render(lastBoxes, lastPeople, false);
+  // El video avanza en su propia capa. Las cajas cambian con cada inferencia.
+  const [width, height] = sourceDimensions();
+  if (
+    lastOverlayBoxes !== lastBoxes ||
+    lastOverlayPeople !== lastPeople ||
+    lastOverlayWidth !== width ||
+    lastOverlayHeight !== height
+  ) {
+    render(lastBoxes, lastPeople, false);
+  }
 
   fpsFrames++;
   if (now - lastFpsAt > 1000) {
