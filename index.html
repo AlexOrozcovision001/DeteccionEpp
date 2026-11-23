@@ -23,14 +23,18 @@
       document.head.appendChild(script);
     });
     window.__ORT_READY__ = (async () => {
+      let webGpuStartupReason = window.isSecureContext
+        ? 'Este navegador no ofrece WebGPU. Revise la versión del sistema y del navegador.'
+        : 'WebGPU requiere una conexión segura HTTPS.';
       if (typeof navigator.gpu?.requestAdapter === 'function') {
         try {
-          return { runtime: await loadRuntime(true), webGpuRuntime: true };
+          return { runtime: await loadRuntime(true), webGpuRuntime: true, webGpuStartupReason: null };
         } catch (error) {
           console.warn('No se pudo cargar el runtime WebGPU:', error);
+          webGpuStartupReason = 'No se pudo descargar o verificar el runtime WebGPU. Compruebe la conexión y recargue la página.';
         }
       }
-      return { runtime: await loadRuntime(false), webGpuRuntime: false };
+      return { runtime: await loadRuntime(false), webGpuRuntime: false, webGpuStartupReason };
     })();
     // El proxy WASM necesita su propia instancia de ONNX Runtime.
     let workerRuntime;
@@ -235,6 +239,7 @@
             <div><span>Pre / postproceso</span><b id="diagPrePost">—</b></div>
             <div><span>Ocupación pipeline IA</span><b id="diagAiLoad">—</b></div>
             <div><span>Backend</span><b id="diagProvider">—</b></div>
+            <div><span>Estado de WebGPU</span><b id="diagWebGpuReason">Sin iniciar</b></div>
             <div><span>Modelo</span><b id="diagModel">Sin cargar</b></div>
             <div><span>Cámara activa</span><b id="diagCamera">—</b></div>
             <div><span>Carga del modelo</span><b id="diagModelLoad">—</b></div>
@@ -309,7 +314,7 @@
 <p class="hint" style="padding:0 24px"><a href="comparacion.html">Prueba comparativa en este navegador</a></p>
 
 <section id="printableReport" class="print-report" aria-hidden="true"></section>
-<script type="module" src="js/app.js?v=20.4"></script>
+<script type="module" src="js/app.js?v=20.5"></script>
 </body>
 </html>
 

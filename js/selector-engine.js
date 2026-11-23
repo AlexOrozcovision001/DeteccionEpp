@@ -42,7 +42,21 @@ export class SelectorEngine {
   }
   async initialize() {
     const started=performance.now();let adapter=null;
-    if(this.requestedProvider!=='wasm'&&globalThis.navigator?.gpu)try{adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});}catch(_){}
+    this.webGpuUnavailableReason = null;
+    if (this.requestedProvider !== 'wasm') {
+      if (typeof globalThis.navigator?.gpu?.requestAdapter !== 'function') {
+        this.webGpuUnavailableReason = 'Este navegador no ofrece WebGPU.';
+      } else {
+        try {
+          adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+          if (!adapter) {
+            this.webGpuUnavailableReason = 'El navegador no entregó un adaptador WebGPU. Cierre y vuelva a abrir la página para reintentarlo.';
+          }
+        } catch (error) {
+          this.webGpuUnavailableReason = 'Falló el acceso a WebGPU: ' + String(error?.message || error).slice(0, 500);
+        }
+      }
+    }
     const configs=adapter?[(this.requestGraphCapture?{provider:'webgpu',graph:true}:null),{provider:'webgpu',graph:false},{provider:'wasm',graph:false}].filter(Boolean):[{provider:'wasm',graph:false}];
     if(this.requestedProvider==='webgpu'&&!adapter)throw Error('WebGPU no está disponible en este navegador.');
     if (this.loadWasmWorkerRuntime && this.requestedProvider !== 'webgpu') {
@@ -139,7 +153,7 @@ export class SelectorEngine {
     }finally{this.busy=false;}
   }
   describe() {
-    return {engine:'EPP Guard · Selector por clase',version:'20.4.0',classes:CLASSES,inputSize:640,provider:this.provider||null,graphCaptureRequested:!!this.graphCapture,gpuInputBinding:!!this.gpuBuffer,wasmThreads:this.ort.env.wasm.numThreads,wasmWorker:!!this.wasmWorker,adapter:this.adapter||null,models:this.models.map(m=>({id:m.id,sha256:m.sha256,source:m.source,nativeClasses:m.nativeClasses,selectedClassMap:m.selectedClassMap,preprocessing:m.preprocessing||{padding:114,legacyResize:false}})),selection:{...this.selection},preprocess:{RGB:true,normalized:255,sharedBuffers:true,profiles:this.models.map(m=>({modelId:m.id,...(m.preprocessing||{padding:114,legacyResize:false})}))},loadStats:this.loadStats||[],warmupMs:this.warmupMs||0,loadMs:this.loadMs||0,fallbackAttempts:this.attempts};
+    return {engine:'EPP Guard · Selector por clase',version:'20.5.0',classes:CLASSES,inputSize:640,provider:this.provider||null,graphCaptureRequested:!!this.graphCapture,gpuInputBinding:!!this.gpuBuffer,wasmThreads:this.ort.env.wasm.numThreads,wasmWorker:!!this.wasmWorker,webGpuUnavailableReason:this.webGpuUnavailableReason||null,adapter:this.adapter||null,models:this.models.map(m=>({id:m.id,sha256:m.sha256,source:m.source,nativeClasses:m.nativeClasses,selectedClassMap:m.selectedClassMap,preprocessing:m.preprocessing||{padding:114,legacyResize:false}})),selection:{...this.selection},preprocess:{RGB:true,normalized:255,sharedBuffers:true,profiles:this.models.map(m=>({modelId:m.id,...(m.preprocessing||{padding:114,legacyResize:false})}))},loadStats:this.loadStats||[],warmupMs:this.warmupMs||0,loadMs:this.loadMs||0,fallbackAttempts:this.attempts};
   }
   async releaseSessions() {
     for(const s of this.sessions.values())try{await s.release();}catch(_){}

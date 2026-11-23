@@ -1,7 +1,7 @@
 import { initImageBank } from './image-bank.js?v=20.2';
-import { SelectorEngine } from './selector-engine.js?v=20.4';
+import { SelectorEngine } from './selector-engine.js?v=20.5';
 import { ImagePreprocessor, FrameSnapshot } from './detection-core.js?v=20.4';
-const { runtime: ort, webGpuRuntime } = await window.__ORT_READY__;
+const { runtime: ort, webGpuRuntime, webGpuStartupReason } = await window.__ORT_READY__;
 
 const $ = id => document.getElementById(id);
 
@@ -15,7 +15,7 @@ const DEVICE = {
   cores: Number(navigator.hardwareConcurrency || 0)
 };
 
-const APP_VERSION = '20.4.0';
+const APP_VERSION = '20.5.0';
 const ORT_VERSION = '1.27.0';
 const DEFAULT_MODEL_KEY = 'selector_epp';
 const VALIDATED_INPUT_SIZE = 640;
@@ -33,14 +33,14 @@ function devicePerformanceProfile(provider = session?.provider || (webGpuRuntime
       return {
         name: 'iPhone / iPad · WebGPU',
         provider, modelKey: DEFAULT_MODEL_KEY, inputSize: VALIDATED_INPUT_SIZE,
-        inferenceMs: 250, cameraWidth: 640, cameraHeight: 480, cameraFps: 24,
+        cameraWidth: 640, cameraHeight: 480,
         allowHeavyModel: false
       };
     }
     return {
-      name: 'iPhone / iPad · modo seguro',
+      name: 'iPhone / iPad · WASM',
       provider: 'wasm', modelKey: DEFAULT_MODEL_KEY, inputSize: VALIDATED_INPUT_SIZE,
-      inferenceMs: 1500, cameraWidth: 640, cameraHeight: 480, cameraFps: 20,
+      cameraWidth: 640, cameraHeight: 480,
       allowHeavyModel: false
     };
   }
@@ -50,14 +50,14 @@ function devicePerformanceProfile(provider = session?.provider || (webGpuRuntime
       return {
         name: 'Android · WebGPU',
         provider: 'webgpu', modelKey: DEFAULT_MODEL_KEY, inputSize: VALIDATED_INPUT_SIZE,
-        inferenceMs: 200, cameraWidth: 960, cameraHeight: 540, cameraFps: 30,
+        cameraWidth: 960, cameraHeight: 540,
         allowHeavyModel: false
       };
     }
     return {
       name: 'Android · modo compatible',
       provider: 'wasm', modelKey: DEFAULT_MODEL_KEY, inputSize: VALIDATED_INPUT_SIZE,
-      inferenceMs: 700, cameraWidth: 640, cameraHeight: 480, cameraFps: 20,
+      cameraWidth: 640, cameraHeight: 480,
       allowHeavyModel: false
     };
   }
@@ -66,7 +66,7 @@ function devicePerformanceProfile(provider = session?.provider || (webGpuRuntime
     return {
       name: 'Escritorio · WebGPU',
       provider: 'webgpu', modelKey: DEFAULT_MODEL_KEY, inputSize: VALIDATED_INPUT_SIZE,
-      inferenceMs: 0, cameraWidth: 1280, cameraHeight: 720, cameraFps: 30,
+      cameraWidth: 1280, cameraHeight: 720,
       allowHeavyModel: true
     };
   }
@@ -74,7 +74,7 @@ function devicePerformanceProfile(provider = session?.provider || (webGpuRuntime
   return {
     name: 'Escritorio · WASM',
     provider: 'wasm', modelKey: DEFAULT_MODEL_KEY, inputSize: VALIDATED_INPUT_SIZE,
-    inferenceMs: 400, cameraWidth: 640, cameraHeight: 480, cameraFps: 24,
+    cameraWidth: 640, cameraHeight: 480,
     allowHeavyModel: false
   };
 }
@@ -109,7 +109,6 @@ let currentCameraFps = 0;
 let cameraFrameCounter = 0;
 let cameraFpsLastAt = performance.now();
 let cameraFpsMeterToken = 0;
-let lastRenderAt = 0;
 let lastLatencyMs = 0;
 let imageBitmap = null;
 let sourceType = 'none';
@@ -408,6 +407,14 @@ function initLongTaskDiagnostics() {
   } catch (_) {}
 }
 
+function webGpuDiagnosticReason() {
+  if (!session?.ready) return 'Sin iniciar';
+  if (session.provider === 'webgpu') return 'Aceleración GPU activa.';
+  const failure = session.attempts?.findLast(attempt => attempt.provider === 'webgpu');
+  if (failure) return 'WebGPU no pudo ejecutar el motor: ' + failure.error;
+  return session.webGpuUnavailableReason || webGpuStartupReason || 'El motor se inició con WASM.';
+}
+
 function currentPerformanceSnapshot() {
   const fpsAvg = average(performanceDiagnostics.fps);
   const fpsMin = performanceDiagnostics.fps.length
@@ -440,6 +447,7 @@ function currentPerformanceSnapshot() {
     screenHeight: screen.height,
     devicePixelRatio: window.devicePixelRatio || 1,
     backend: $('provider')?.textContent || devicePerformanceProfile().provider.toUpperCase(),
+    webGpuReason: webGpuDiagnosticReason(),
     model: session ? modelLabel(currentModelKey) : null,
     inputSize: state.inputSize,
     cameraWidth: camera.width || video.videoWidth || null,
@@ -920,10 +928,6 @@ async function createSession(_model, inputSize = VALIDATED_INPUT_SIZE, modelKey 
     latencyHistory = []; inferenceTimestamps = []; currentIps = 0;
     $('ips').textContent = '0.0 IPS';
     if (!running) resetTracking('motor automático cargado');
-    if (DEVICE.isMobile && info.provider === 'wasm') {
-      state.inferenceMinIntervalMs = Math.max(state.inferenceMinIntervalMs, devicePerformanceProfile('wasm').inferenceMs);
-      if ($('frameSkip')) $('frameSkip').value = String(state.inferenceMinIntervalMs);
-    }
     setStatus(`Motor automático EPP listo con ${info.provider.toUpperCase()}.`);
     return true;
   } catch(error) {
@@ -1140,7 +1144,7 @@ async function startCamera() {
   const videoConstraints = {
     width: { ideal: profile.cameraWidth, max: profile.cameraWidth },
     height: { ideal: profile.cameraHeight, max: profile.cameraHeight },
-    frameRate: { ideal: profile.cameraFps, max: profile.cameraFps }
+    frameRate: { ideal: 60 }
   };
 
   if (cameraId) {
@@ -1164,7 +1168,7 @@ async function startCamera() {
           facingMode: { ideal: 'environment' },
           width: { ideal: profile.cameraWidth, max: profile.cameraWidth },
           height: { ideal: profile.cameraHeight, max: profile.cameraHeight },
-          frameRate: { ideal: profile.cameraFps, max: profile.cameraFps }
+          frameRate: { ideal: 60 }
         },
         audio: false
       });
@@ -2646,6 +2650,9 @@ function updateSystemDiagnostics(force = false) {
   if ($('diagProvider')) {
     $('diagProvider').textContent = snapshot.backend;
   }
+  if ($('diagWebGpuReason')) {
+    $('diagWebGpuReason').textContent = snapshot.webGpuReason;
+  }
 
   if ($('diagModel')) {
     $('diagModel').textContent = session
@@ -3148,22 +3155,6 @@ function renderLoop() {
   }
 
   const now = performance.now();
-  const renderPeriodMs = DEVICE.isIOS
-    ? 1000 / 15
-    : DEVICE.isAndroid
-      ? 1000 / 30
-      : 0;
-
-  if (
-    renderPeriodMs > 0 &&
-    now - lastRenderAt < renderPeriodMs
-  ) {
-    requestAnimationFrame(renderLoop);
-    return;
-  }
-
-  lastRenderAt = now;
-
   // El video avanza en su propia capa. Las cajas cambian con cada inferencia.
   const [width, height] = sourceDimensions();
   if (
@@ -3895,24 +3886,30 @@ if (savedThingSpeakInterval && $('thingSpeakInterval')) {
 configureThingSpeakTimer();
 
 
+function migrateUncappedPerformance() {
+  if (localStorage.getItem('eppUncappedPerformance') === '1') return;
+  let config;
+  try {
+    config = JSON.parse(localStorage.getItem(CONFIG_KEY) || 'null');
+  } catch (_) {
+    config = null;
+  }
+  if (config && typeof config === 'object' && !Array.isArray(config)) {
+    config.inferenceMinIntervalMs = 0;
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+  }
+  localStorage.setItem('eppInferenceMinIntervalMs', '0');
+  localStorage.setItem('eppUncappedPerformance', '1');
+  state.inferenceMinIntervalMs = 0;
+  $('frameSkip').value = '0';
+}
+
 function applyDeviceProfile() {
   const profile = devicePerformanceProfile();
 
-  // Solo imponemos límites conservadores en móviles. En escritorio se conserva
-  // la configuración guardada por el administrador.
   if (DEVICE.isMobile) {
     state.inputSize = profile.inputSize;
-    state.performanceMode = 'manual';
-    state.inferenceMinIntervalMs = Math.max(state.inferenceMinIntervalMs, profile.inferenceMs);
-
     if ($('resolutionSelect')) $('resolutionSelect').value = String(profile.inputSize);
-    if ($('performanceMode')) $('performanceMode').value = 'manual';
-    if ($('frameSkip')) {
-      const values = [...$('frameSkip').options].map(o => Number(o.value));
-      const closest = values.reduce((a, b) => Math.abs(b - profile.inferenceMs) < Math.abs(a - profile.inferenceMs) ? b : a, values[0]);
-      $('frameSkip').value = String(closest);
-      state.inferenceMinIntervalMs = closest;
-    }
 
     if (DEVICE.isIOS) {
       state.evidenceEnabled = false;
@@ -3956,6 +3953,7 @@ updateRoiUi();
 loadMetadata()
   .then(() => {
     loadFactoryConfig();
+    migrateUncappedPerformance();
     applyDeviceProfile();
     updateMonitorIdentity();
     updateMonitorView([]);
