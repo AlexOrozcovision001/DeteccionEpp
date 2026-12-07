@@ -1,5 +1,4 @@
-import { initImageBank } from './image-bank.js?v=20.2';
-import { SelectorEngine } from './selector-engine.js?v=20.5';
+import { SelectorEngine } from './selector-engine.js?v=20.6';
 import { ImagePreprocessor, FrameSnapshot } from './detection-core.js?v=20.4';
 const { runtime: ort, webGpuRuntime, webGpuStartupReason } = await window.__ORT_READY__;
 
@@ -15,7 +14,7 @@ const DEVICE = {
   cores: Number(navigator.hardwareConcurrency || 0)
 };
 
-const APP_VERSION = '20.5.0';
+const APP_VERSION = '20.6.0';
 const ORT_VERSION = '1.27.0';
 const DEFAULT_MODEL_KEY = 'selector_epp';
 const VALIDATED_INPUT_SIZE = 640;
@@ -889,10 +888,11 @@ async function fetchModelWithProgress(url, onProgress) {
 
 async function createSession(_model, inputSize = VALIDATED_INPUT_SIZE, modelKey = DEFAULT_MODEL_KEY) {
   if (session?.ready && loadedModelKey === modelKey && loadedModelSize === inputSize) {
-    setStatus('Motor automático EPP ya cargado.'); return true;
+    setStatus('Modelo cargado.'); return true;
   }
-  if (modelLoadInProgress) { setStatus('Espere: se está cargando el motor.'); return false; }
+  if (modelLoadInProgress) { setStatus('Cargando modelo'); return false; }
   modelLoadInProgress = true; profileSwitching = true;
+  setStatus('Cargando modelo');
   let next = null;
   try {
     if (!metadata?.models?.length) throw Error('No se encontró la configuración del motor.');
@@ -928,7 +928,7 @@ async function createSession(_model, inputSize = VALIDATED_INPUT_SIZE, modelKey 
     latencyHistory = []; inferenceTimestamps = []; currentIps = 0;
     $('ips').textContent = '0.0 IPS';
     if (!running) resetTracking('motor automático cargado');
-    setStatus(`Motor automático EPP listo con ${info.provider.toUpperCase()}.`);
+    setStatus('Modelo cargado.');
     return true;
   } catch(error) {
     if (next) await next.release();
@@ -961,8 +961,7 @@ async function loadProfile(size, { fallback = false, reason = 'manual', modelKey
 
     lastProfileSwitchAt = performance.now();
 
-    const label = reason === 'auto' ? 'Modo automático' : 'Modelo seleccionado';
-    setStatus(`${label}: ${modelLabel(modelKey)} · ${size}×${size} activo.`);
+    setStatus('Modelo cargado.');
     return true;
 
   } catch (error) {
@@ -980,31 +979,11 @@ async function loadProfile(size, { fallback = false, reason = 'manual', modelKey
 }
 
 async function loadDefault() {
+  setStatus('Cargando modelo');
   if (!metadata) await loadMetadata();
   const requested = VALIDATED_INPUT_SIZE;
   await loadProfile(requested, { fallback: true, reason: 'manual', modelKey: selectedModelKey() });
 }
-
-initImageBank({
-  async prepare() {
-    running = false;
-    while (inferenceBusy || inferenceLoopActive || modelLoadInProgress) {
-      await new Promise(resolve => setTimeout(resolve, 30));
-    }
-    stopSource(false);
-    if (!session) await loadDefault();
-    if (!session) throw new Error('No se pudo cargar el modelo. Revise la conexión y vuelva a intentar.');
-    return {
-      model: modelLabel(), inputSize: state.inputSize,
-      confidence: state.confidence, iou: state.iou,
-      classes: [...metadata.classes], roi: null,
-      temporalTracking: false,
-      appVersion: APP_VERSION, engine: session.describe()
-    };
-  },
-  detect: image => infer(image),
-  details: () => session?.lastRun ? structuredClone(session.lastRun) : null
-});
 
 function markInferenceComplete() {
   const now = performance.now();

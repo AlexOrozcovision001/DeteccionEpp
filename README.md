@@ -16,7 +16,7 @@ conservan el modelo de origen y la huella SHA-256 de cada detección.
 Abra https://alexorozcovision001.github.io/DeteccionEpp/ en Edge o Chrome,
 configure el administrador y pulse **Cargar modelo** o **Iniciar monitoreo**.
 La aplicación mantiene ambos modelos cargados y analiza el mismo fotograma con
-los dos. Use **Banco de imágenes** para procesar lotes y exportar el ZIP.
+los dos. Durante la carga se muestra únicamente «Cargando modelo».
 
 Entrada fija: 640 × 640, RGB normalizado. Confianza inicial: 0,35. IoU NMS: 0,35.
 YOLO11s conserva la preparación con relleno negro y redimensionado anterior.
@@ -35,13 +35,13 @@ navegador lo permite. Se necesita Internet para obtener los recursos que
 todavía no estén disponibles en caché. Los recursos WebAssembly también se
 obtienen de la misma versión fija del runtime.
 
-Las imágenes y el video se procesan en el dispositivo. El procesamiento del
-banco no envía imágenes a GitHub, Hugging Face, jsDelivr ni ThingSpeak. Los
+Las imágenes y el video se procesan en el dispositivo. El procesamiento local
+no envía imágenes a GitHub, Hugging Face, jsDelivr ni ThingSpeak. Los
 envíos opcionales de evidencias e IoT requieren configuración en la aplicación.
 
 ## Comparación
 
-El enlace al final de la aplicación abre `comparacion.html`. Permite medir
+La herramienta de evaluación histórica `comparacion.html` permite medir
 distintas preparaciones con los mismos pesos y umbrales, o sólo el motor final.
 Exporta tiempos y cajas. TP, FP y FN requieren referencias anotadas y revisadas.
 

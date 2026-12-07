@@ -15,7 +15,7 @@ export async function checkedModelBytes(spec,onStatus=()=>{}) {
   const key=url.split('?')[0]+'?sha256='+spec.sha256;
   let cache=null,response=null,cacheHit=false;
   try{cache=await caches.open(CACHE);response=await cache.match(key);cacheHit=!!response;}catch(_){}
-  if(!response){onStatus(`Descargando componente ${spec.id}…`);response=await fetch(url,{cache:'force-cache'});}
+  if(!response){onStatus('Cargando modelo');response=await fetch(url,{cache:'force-cache'});}
   if(!response.ok)throw Error(`No se pudo cargar ${spec.id}: HTTP ${response.status}.`);
   const bytes=new Uint8Array(await response.arrayBuffer());
   if(!crypto.subtle)throw Error('La verificación del motor requiere HTTPS o localhost.');
@@ -76,7 +76,7 @@ export class SelectorEngine {
         if(config.provider==='webgpu')this.ort.env.webgpu.adapter=adapter;
         for(const spec of this.models) {
           const start=performance.now();const loaded=await this.loadBytes(spec,this.onStatus);const downloaded=performance.now();
-          this.onStatus(`Inicializando motor · ${config.provider.toUpperCase()}…`);
+          this.onStatus('Cargando modelo');
           const options={executionProviders:[config.provider],graphOptimizationLevel:'all',...(config.graph?{enableGraphCapture:true}:{})};
           const session=await this.ort.InferenceSession.create(loaded.bytes,options);
           this.sessions.set(spec.id,session);
@@ -94,7 +94,7 @@ export class SelectorEngine {
         try{
           if(this.gpuBuffer)this.gpuDevice.queue.writeBuffer(this.gpuBuffer,0,zero);
           for(const spec of this.models)for(let i=0;i<this.warmupRuns;i++){
-            this.onStatus(`Preparando motor · ${spec.id}…`);
+            this.onStatus('Cargando modelo');
             const output=await this.runModel(this.sessions.get(spec.id), zero, cpuTensor);
             try{const t=output[this.sessions.get(spec.id).outputNames[0]];if(t.dims[1]!==4+spec.nativeClasses.length&&t.dims[2]!==4+spec.nativeClasses.length)throw Error('Clases de salida incompatibles.');}
             finally{for(const t of Object.values(output))t.dispose?.();}
@@ -153,7 +153,7 @@ export class SelectorEngine {
     }finally{this.busy=false;}
   }
   describe() {
-    return {engine:'EPP Guard · Selector por clase',version:'20.5.0',classes:CLASSES,inputSize:640,provider:this.provider||null,graphCaptureRequested:!!this.graphCapture,gpuInputBinding:!!this.gpuBuffer,wasmThreads:this.ort.env.wasm.numThreads,wasmWorker:!!this.wasmWorker,webGpuUnavailableReason:this.webGpuUnavailableReason||null,adapter:this.adapter||null,models:this.models.map(m=>({id:m.id,sha256:m.sha256,source:m.source,nativeClasses:m.nativeClasses,selectedClassMap:m.selectedClassMap,preprocessing:m.preprocessing||{padding:114,legacyResize:false}})),selection:{...this.selection},preprocess:{RGB:true,normalized:255,sharedBuffers:true,profiles:this.models.map(m=>({modelId:m.id,...(m.preprocessing||{padding:114,legacyResize:false})}))},loadStats:this.loadStats||[],warmupMs:this.warmupMs||0,loadMs:this.loadMs||0,fallbackAttempts:this.attempts};
+    return {engine:'EPP Guard · Selector por clase',version:'20.6.0',classes:CLASSES,inputSize:640,provider:this.provider||null,graphCaptureRequested:!!this.graphCapture,gpuInputBinding:!!this.gpuBuffer,wasmThreads:this.ort.env.wasm.numThreads,wasmWorker:!!this.wasmWorker,webGpuUnavailableReason:this.webGpuUnavailableReason||null,adapter:this.adapter||null,models:this.models.map(m=>({id:m.id,sha256:m.sha256,source:m.source,nativeClasses:m.nativeClasses,selectedClassMap:m.selectedClassMap,preprocessing:m.preprocessing||{padding:114,legacyResize:false}})),selection:{...this.selection},preprocess:{RGB:true,normalized:255,sharedBuffers:true,profiles:this.models.map(m=>({modelId:m.id,...(m.preprocessing||{padding:114,legacyResize:false})}))},loadStats:this.loadStats||[],warmupMs:this.warmupMs||0,loadMs:this.loadMs||0,fallbackAttempts:this.attempts};
   }
   async releaseSessions() {
     for(const s of this.sessions.values())try{await s.release();}catch(_){}
